@@ -2,6 +2,7 @@
   "seed": 123,
   "learner_count": 50,
   "question_count": 9500,
+  "familiarity_generation_scenario": "informative",
   "note": "ground_truth_evaluation_only.csv must not be supplied to inference",
   "assessment_sizes": {
     "baseline": 45,

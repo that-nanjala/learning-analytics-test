@@ -58,6 +58,21 @@ SCORE_BANDS = [
     ("strong", 0.80, 1.01),
 ]
 EDUCATION_STAGES = ["primary", "lower_secondary", "upper_secondary", "undergraduate", "postgraduate", "adult_continuing_education"]
+FAMILIARITY_RATINGS = ("unfamiliar", "vaguely_familiar", "familiar", "confident", "not_sure")
+FAMILIARITY_CONDITIONALS = {
+    "informative": {
+        True: {"unfamiliar": .03, "vaguely_familiar": .12, "familiar": .38, "confident": .39, "not_sure": .08},
+        False: {"unfamiliar": .38, "vaguely_familiar": .34, "familiar": .15, "confident": .04, "not_sure": .09},
+    },
+    "uninformative": {
+        True: {"unfamiliar": .20, "vaguely_familiar": .20, "familiar": .20, "confident": .20, "not_sure": .20},
+        False: {"unfamiliar": .20, "vaguely_familiar": .20, "familiar": .20, "confident": .20, "not_sure": .20},
+    },
+    "misleading": {
+        True: {"unfamiliar": .38, "vaguely_familiar": .34, "familiar": .15, "confident": .04, "not_sure": .09},
+        False: {"unfamiliar": .03, "vaguely_familiar": .12, "familiar": .38, "confident": .39, "not_sure": .08},
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -154,6 +169,16 @@ def question_category(concept: str, index: int, rng: random.Random) -> str:
     return rng.choice(["procedural", "transfer", "word_problem"])
 
 
+def sample_familiarity(rng: random.Random, mastered: bool, scenario: str = "informative") -> str:
+    """Sample a noisy pre-course rating conditional on baseline mastery."""
+    if scenario == "permuted":
+        scenario = "informative"
+    if scenario not in FAMILIARITY_CONDITIONALS:
+        raise ValueError(f"unknown familiarity scenario: {scenario}")
+    distribution = FAMILIARITY_CONDITIONALS[scenario][bool(mastered)]
+    return rng.choices(list(distribution), weights=list(distribution.values()), k=1)[0]
+
+
 def write_csv(path: Path, rows: Iterable[Dict[str, object]], fieldnames: Sequence[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as handle:
@@ -162,21 +187,47 @@ def write_csv(path: Path, rows: Iterable[Dict[str, object]], fieldnames: Sequenc
         writer.writerows(rows)
 
 
-def generate(count: int, seed: int) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
+def generate(count: int, seed: int, familiarity_scenario: str = "informative") -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
+    if familiarity_scenario not in {"informative", "uninformative", "misleading", "permuted"}:
+        raise ValueError("familiarity_scenario must be informative, uninformative, misleading, or permuted")
     rng = random.Random(seed)
     learners = make_learners(rng, count)
     learner_rows = [vars(learner) for learner in learners]
+    # Preserve the legacy assessment stream: familiarity has its own random stream
+    # and cannot perturb simulated ability or assessment outcomes.
+    for _learner in learners:
+        for _concept in CONCEPTS:
+            rng.choice(FAMILIARITY_RATINGS)
+    familiarity_rng = random.Random(seed + 104_729)
     familiarity_rows: List[Dict[str, object]] = []
-    rating_choices = ["unfamiliar", "vaguely_familiar", "familiar", "confident", "not_sure"]
-    for learner in learners:
-        for concept in CONCEPTS:
-            familiarity_rows.append({"learner_id": learner.learner_id, "concept": concept, "self_reported_familiarity": rng.choice(rating_choices)})
-
     observed_rows: List[Dict[str, object]] = []
     truth_rows: List[Dict[str, object]] = []
     baseline_scores: Dict[str, List[int]] = defaultdict(lambda: [0, 0])
     latent_skill: Dict[str, float] = {learner.learner_id: profile_skill_mean(learner, rng) for learner in learners}
     learning_response: Dict[str, float] = {learner.learner_id: rng.uniform(-.03, .16) for learner in learners}
+    baseline_mastery = {
+        (learner.learner_id, concept): concept_mean(
+            latent_skill[learner.learner_id], concept, "baseline", None,
+            learning_response[learner.learner_id]
+        ) >= .60
+        for learner in learners for concept in CONCEPTS
+    }
+    for learner in learners:
+        for concept in CONCEPTS:
+            rating = sample_familiarity(
+                familiarity_rng, baseline_mastery[(learner.learner_id, concept)],
+                "informative" if familiarity_scenario == "permuted" else familiarity_scenario,
+            )
+            familiarity_rows.append({"learner_id": learner.learner_id, "concept": concept,
+                                     "self_reported_familiarity": rating})
+    if familiarity_scenario == "permuted":
+        permutation_rng = random.Random(seed + 7_919)
+        for concept in CONCEPTS:
+            concept_rows = [row for row in familiarity_rows if row["concept"] == concept]
+            ratings = [str(row["self_reported_familiarity"]) for row in concept_rows]
+            permutation_rng.shuffle(ratings)
+            for row, rating in zip(concept_rows, ratings):
+                row["self_reported_familiarity"] = rating
     baseline_band: Dict[str, str] = {}
     question_counter = 1
 
@@ -242,8 +293,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--learners", type=int, default=50)
     parser.add_argument("--output-dir", type=Path, default=Path("data/synthetic"))
+    parser.add_argument("--familiarity-scenario", choices=["informative", "uninformative", "misleading", "permuted"], default="informative")
     args = parser.parse_args()
-    learners, familiarity, observations, truth = generate(args.learners, args.seed)
+    learners, familiarity, observations, truth = generate(args.learners, args.seed, args.familiarity_scenario)
     output = args.output_dir
     write_csv(output / "learners.csv", learners, list(learners[0]))
     write_csv(output / "familiarity.csv", familiarity, list(familiarity[0]))
@@ -257,6 +309,7 @@ def main() -> None:
     band_counts = Counter(score_band(c, t) for c, t in baseline_totals.values())
     metadata = {
         "seed": args.seed, "learner_count": args.learners, "question_count": len(observations),
+        "familiarity_generation_scenario": args.familiarity_scenario,
         "note": "ground_truth_evaluation_only.csv must not be supplied to inference",
         "assessment_sizes": {"baseline": 45, "formative": 20, "targeted_retest": 20, "final": 45},
         "score_band_definition": {name: f"{lower:.0%} to below {upper:.0%}" for name, lower, upper in SCORE_BANDS},

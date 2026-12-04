@@ -76,12 +76,12 @@ It starts each learner/concept with `alpha=1`, `beta=1` and carries the resultin
 
 `mastery_bn.py` is the separate Track B model. Unlike `bayesian_mvp.py`, it estimates `posterior_mastery` using:
 
-- concept-specific familiarity and education priors;
+- an equal-weight average of familiarity and education priors when both apply, otherwise the available profile prior, then prerequisite-informed fallback;
 - prerequisite-informed priors through the course graph;
 - Beta response-rate priors `Beta(8,2)` conditional on mastery and `Beta(9,11)` conditional on non-mastery;
 - Beta-binomial marginal likelihoods for observed correct/total scores;
 - event-indexed posterior carry-forward;
-- graph-traversed ancestor retest recommendations;
+- graph-traversed, one-time ancestor retest triggers using latest earlier prerequisite evidence;
 - explicit action options for each score band.
 
 Run it with:
@@ -100,7 +100,9 @@ Run the reproducible learner-held-out prior experiment with:
 python3 track_b_prior_experiments.py --data-dir data/synthetic
 ```
 
-This writes `track_b_prior_ablation.csv`, comparing neutral, familiarity-only, education-only, and combined/prerequisite-informed priors. It also evaluates compressed and expanded familiarity mappings, reports prior-only versus post-baseline Brier/log-loss/accuracy and calibration-bin results, and checks observed response rates against the conditional Beta-prior means. The synthetic hidden mastery labels are used only for evaluation.
+This writes `track_b_prior_ablation.csv`, comparing neutral, familiarity-only, education-only, and combined/prerequisite-informed priors. The combined profile prior averages familiarity and education equally when both are available; if neither is available it uses prerequisite evidence. The experiment compares informative, uninformative, misleading, and concept-wise permuted familiarity signals, tests compressed and expanded mappings, and varies conditional response-rate Beta concentrations while preserving means of 0.80 (mastered) and 0.45 (not mastered). It reports prior-only and post-baseline learner-held-out metrics plus a held-out response-rate calibration check, using hidden mastery only as an evaluation label. These are simulator diagnostics, not real-world validation.
+
+Familiarity is generated as a noisy pre-course signal conditional on evaluation-only baseline hidden mastery. The default generator mode is `informative`; its CLI also accepts `--familiarity-scenario uninformative`, `misleading`, or `permuted` for sanity checks. The inference model receives only learner profiles, ratings, and observed assessment responses, never hidden mastery labels.
 
 ### Score bands
 
@@ -142,7 +144,7 @@ The current dependency calculation uses an independence approximation when combi
 
 ### Conditional response uncertainty
 
-Track B represents response-rate uncertainty with `Beta(8,2)` conditional on mastery and `Beta(9,11)` conditional on non-mastery. Observed correct/total scores are evaluated with Beta-binomial marginal likelihoods, then combined with the learner/concept mastery prior. These are transparent calibration assumptions for the synthetic MVP, not empirical estimates.
+Track B represents response-rate uncertainty with `Beta(8,2)` conditional on mastery and `Beta(9,11)` conditional on non-mastery. Observed correct/total scores are evaluated with Beta-binomial marginal likelihoods, then combined with the learner/concept mastery prior. The experiment also tests diffuse and concentrated Beta distributions with the same respective means, isolating how concentration affects posterior updates. These are transparent calibration assumptions for the synthetic MVP, not empirical estimates.
 
 `diagnostic_for_target(Target, Attempts, Survey, Diagnostic)` returns a target confidence, confidence labels for prerequisite ancestors, and a list of prerequisites with posterior below 0.50 tagged `potential_gap`. Confidence is the BN posterior expressed as a percentage; it should be presented as the model's current estimate, not a guarantee of mastery. Score-band actions remain a separate policy.
 
@@ -175,7 +177,7 @@ This classifies division as mastered and multiplication as weak, recommends a mu
 
 Question-to-concept links are stored as `question_concept(QuestionId,Concept)`. The current file includes one illustrative item per concept; replace these with the actual question bank. For a question that intentionally measures more than one concept, add more than one mapping fact. Responses are recorded per assessment attempt as `assessment_attempt(AttemptId,Sequence,[response(QuestionId,correct|incorrect),...])`. `current_concept_scores/2` maps the answers through the question catalog and selects the highest-sequence attempt that contains evidence for each concept. Earlier attempts remain available as history and are not summed into the current score. A separate final cumulative assessment should be represented as its own assessment type when implemented; it should not overwrite concept-test results.
 
-The survey term is `survey(AgeYears,EducationLevel,PriorMathExposure,[rating(Concept,LikertResponse),...],LearningGoal)`. Responses use `unfamiliar`, `vaguely_familiar`, `familiar`, `confident`, or `not_sure`. Familiarity maps to provisional starting priors 0.15, 0.35, 0.60, and 0.80 respectively; `not_sure` contributes no familiarity prior. Where configured, education priors use the generated stage labels `primary`, `lower_secondary`, `upper_secondary`, `undergraduate`, `postgraduate`, and `adult_continuing_education`. Familiarity takes precedence over education when both are available; education is used when familiarity is `not_sure` or missing, followed by prerequisite and neutral-root fallbacks. These are assumptions to test, not validated population estimates. Age, prior math exposure, and learning goal are recorded but do not yet affect the priors.
+The survey term is `survey(AgeYears,EducationLevel,PriorMathExposure,[rating(Concept,LikertResponse),...],LearningGoal)`. Responses use `unfamiliar`, `vaguely_familiar`, `familiar`, `confident`, or `not_sure`. Familiarity maps to provisional priors 0.15, 0.35, 0.60, and 0.80 respectively; `not_sure` contributes no familiarity prior. Where configured, education priors use the generated stage labels `primary`, `lower_secondary`, `upper_secondary`, `undergraduate`, `postgraduate`, and `adult_continuing_education`. In Track B, familiarity and education are averaged equally when both are available; if only one is available, it is used directly; if neither is available, the model falls back to prerequisite evidence and then the neutral root prior. These are assumptions to test, not validated population estimates. Age, prior math exposure, and learning goal are recorded but do not yet affect the Track B priors.
 
 ## Test evidence and posterior examples
 
